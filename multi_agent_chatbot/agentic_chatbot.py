@@ -55,14 +55,20 @@ async def on_message(message: cl.Message):
         await cl.Message(
             content="I can help with food, nutrition, calories, and meal planning."
         ).send()
-    except Exception:
+    except Exception as exc:
         logger.exception("Chat request failed")
-        await cl.Message(
-            content=(
+        if getattr(exc, "status_code", None) == 403:
+            content = (
+                "The configured AI model is not enabled for this API key's project. "
+                "In Render, set OPENAI_MODEL to a model available to the project "
+                "that owns OPENAI_API_KEY, then redeploy."
+            )
+        else:
+            content = (
                 "Sorry, I couldn't get an answer from the AI service just now. "
                 "Please try again in a moment."
             )
-        ).send()
+        await cl.Message(content=content).send()
 
 
 @cl.password_auth_callback
