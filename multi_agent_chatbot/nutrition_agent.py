@@ -17,20 +17,20 @@ from agents import (
 from agents.mcp import MCPServerStreamableHttp
 from pydantic import BaseModel
 
-# Groq's OpenAI-compatible Chat Completions endpoint supports this
-# Agents SDK workflow, including function and MCP tool calls.
+# Gemini's OpenAI-compatible Chat Completions endpoint is used with
+# Agents SDK 0.6.5+, which preserves Gemini thought signatures on tool calls.
 set_tracing_disabled(True)
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-if not GROQ_API_KEY:
-    raise RuntimeError("GROQ_API_KEY is required. Add it in the Render environment settings.")
-groq_client = AsyncOpenAI(
-    api_key=GROQ_API_KEY,
-    base_url="https://api.groq.com/openai/v1",
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+if not GEMINI_API_KEY:
+    raise RuntimeError("GEMINI_API_KEY is required. Add it in the Render environment settings.")
+gemini_client = AsyncOpenAI(
+    api_key=GEMINI_API_KEY,
+    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
 )
-groq_model = OpenAIChatCompletionsModel(
-    model=GROQ_MODEL,
-    openai_client=groq_client,
+gemini_model = OpenAIChatCompletionsModel(
+    model=GEMINI_MODEL,
+    openai_client=gemini_client,
 )
 
 # This is the same code as in the rag.ipynb notebook
@@ -90,7 +90,7 @@ exa_search_mcp = MCPServerStreamableHttp(
 
 # 1st Agent: Our "Calorie Agent"
 calorie_agent_with_search = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -112,7 +112,7 @@ calorie_agent_with_search = Agent(
 
 # 2nd Agent: Our Healthy Breakfast Plan Advisor
 healthy_breakfast_planner_agent = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Breakfast Planner Assistant",
     instructions="""
     * You are a helpful assistant that helps with healthy breakfast choices.
@@ -135,7 +135,7 @@ breakfast_planner_tool = healthy_breakfast_planner_agent.as_tool(
 
 # 3rd Agent: Breakfast Price Checker
 breakfast_price_checker_agent = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Breakfast Price Checker Assistant",
     instructions="""
     * You are a helpful assistant that takes multiple breakfast items (with ingredients and calories) and checks for the price of the ingredients.
@@ -148,7 +148,7 @@ breakfast_price_checker_agent = Agent(
 
 # 4th Agent: Main Breakfast Advisor that glues everything together
 breakfast_advisor = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
@@ -176,7 +176,7 @@ class NotAboutFood(BaseModel):
 
 
 guardrail_agent = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Guardrail check",
     instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set not_about_food to False.",
     output_type=NotAboutFood,
@@ -197,7 +197,7 @@ async def food_topic_guardrail(
 
 # Apply guardrails to agents
 calorie_agent_with_search_guarded = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -220,7 +220,7 @@ calorie_agent_with_search_guarded = Agent(
 )
 
 breakfast_advisor_guarded = Agent(
-    model=groq_model,
+    model=gemini_model,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
