@@ -1,5 +1,7 @@
 .env
 .env.local
+.venv/
+.venv314/
 *.log
 *.pyc
 .DS_Store

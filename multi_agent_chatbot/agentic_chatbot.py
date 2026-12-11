@@ -1,3 +1,4 @@
+import logging
 import os
 
 import chainlit as cl
@@ -7,6 +8,7 @@ from nutrition_agent import exa_search_mcp, nutrition_agent
 from openai.types.responses import ResponseTextDeltaEvent
 
 dotenv.load_dotenv()
+logger = logging.getLogger(__name__)
 
 
 @cl.on_chat_start
@@ -20,38 +22,47 @@ async def on_chat_start():
 @cl.on_message
 async def on_message(message: cl.Message):
     session = cl.user_session.get("agent_session")
-
-    result = Runner.run_streamed(
-        nutrition_agent,
-        message.content,
-        session=session,
-    )
-
     msg = cl.Message(content="")
-    async for event in result.stream_events():
-        # Stream final message text to screen
-        if event.type == "raw_response_event" and isinstance(
-            event.data, ResponseTextDeltaEvent
-        ):
-            await msg.stream_token(token=event.data.delta)
-            print(event.data.delta, end="", flush=True)
+    try:
+        result = Runner.run_streamed(
+            nutrition_agent,
+            message.content,
+            session=session,
+        )
 
-        elif (
-            event.type == "raw_response_event"
-            and hasattr(event.data, "item")
-            and hasattr(event.data.item, "type")
-            and event.data.item.type == "function_call"
-            and len(event.data.item.arguments) > 0
-        ):
-            with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
-                step.input = event.data.item.arguments
-                print(
-                    f"\nTool call: {
-                        event.data.item.name} with args: {
-                        event.data.item.arguments}"
-                )
+        async for event in result.stream_events():
+            if event.type == "raw_response_event" and isinstance(
+                event.data, ResponseTextDeltaEvent
+            ):
+                await msg.stream_token(token=event.data.delta)
+                print(event.data.delta, end="", flush=True)
 
-    await msg.update()
+            elif (
+                event.type == "raw_response_event"
+                and hasattr(event.data, "item")
+                and hasattr(event.data.item, "type")
+                and event.data.item.type == "function_call"
+                and len(event.data.item.arguments) > 0
+            ):
+                with cl.Step(name=f"{event.data.item.name}", type="tool") as step:
+                    step.input = event.data.item.arguments
+
+        # Some SDK event variants don't emit text deltas. Still show the final answer.
+        if not msg.content and isinstance(result.final_output, str):
+            msg.content = result.final_output
+        await msg.update()
+    except InputGuardrailTripwireTriggered:
+        await cl.Message(
+            content="I can help with food, nutrition, calories, and meal planning."
+        ).send()
+    except Exception:
+        logger.exception("Chat request failed")
+        await cl.Message(
+            content=(
+                "Sorry, I couldn't get an answer from the AI service just now. "
+                "Please try again in a moment."
+            )
+        ).send()
 
 
 @cl.password_auth_callback
