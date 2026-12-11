@@ -1,4 +1,7 @@
 import os
+import re
+from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 import chromadb
@@ -65,6 +68,112 @@ else:
 chroma_path = Path(__file__).parent.parent / "chroma"
 chroma_client = chromadb.PersistentClient(path=str(chroma_path))
 nutrition_db = chroma_client.get_collection(name="nutrition_db")
+nutrition_qa_path = Path(__file__).parent.parent / "data" / "questions_output.txt"
+
+
+def _normalize_search_token(token: str) -> str:
+    if len(token) > 5 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 4 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+@lru_cache(maxsize=1)
+def _load_nutrition_qa_index():
+    """Load the repository's nutrition Q&A file into a small lexical index."""
+    records = []
+    question = ""
+    answer = ""
+
+    with nutrition_qa_path.open(encoding="utf-8", errors="replace") as qa_file:
+        for line in qa_file:
+            line = line.strip()
+            if line.startswith("Question:"):
+                if question and answer:
+                    records.append((question, answer))
+                question = line[len("Question:") :].strip()
+                answer = ""
+            elif line.startswith("Answer:") and question:
+                answer = line[len("Answer:") :].strip()
+
+    if question and answer:
+        records.append((question, answer))
+
+    stop_words = {
+        "a", "an", "and", "are", "as", "at", "be", "been", "by", "can",
+        "could", "do", "does", "for", "from", "how", "i", "in", "is", "it",
+        "of", "on", "or", "the", "their", "them", "there", "this", "to",
+        "what", "when", "which", "who", "why", "will", "with", "would",
+    }
+    index = defaultdict(list)
+    document_frequency = Counter()
+    tokenized_questions = []
+    for record_id, (record_question, _) in enumerate(records):
+        tokens = [
+            _normalize_search_token(token)
+            for token in re.findall(r"[a-z0-9]+", record_question.casefold())
+            if token not in stop_words and len(token) > 1
+        ]
+        tokenized_questions.append(tokens)
+        for token in set(tokens):
+            index[token].append(record_id)
+            document_frequency[token] += 1
+
+    return records, tokenized_questions, index, document_frequency
+
+
+@function_tool
+def nutrition_qa_search_tool(query: str, max_results: int = 4) -> str:
+    """Find relevant answers in the repository's nutrition and health Q&A dataset."""
+    records, tokenized_questions, index, document_frequency = _load_nutrition_qa_index()
+    stop_words = {
+        "a", "an", "and", "are", "as", "at", "be", "been", "by", "can",
+        "could", "do", "does", "for", "from", "how", "i", "in", "is", "it",
+        "of", "on", "or", "the", "their", "them", "there", "this", "to",
+        "what", "when", "which", "who", "why", "will", "with", "would",
+    }
+    query_tokens = [
+        _normalize_search_token(token)
+        for token in re.findall(r"[a-z0-9]+", query.casefold())
+        if token not in stop_words and len(token) > 1
+    ]
+    if not query_tokens or not records:
+        return "No matching nutrition Q&A was found in the dataset."
+
+    query_terms = set(query_tokens)
+    candidate_ids = set()
+    for token in query_terms:
+        candidate_ids.update(index.get(token, ()))
+
+    scored = []
+    record_count = len(records)
+    for record_id in candidate_ids:
+        matched = query_terms.intersection(tokenized_questions[record_id])
+        # Rare shared terms matter more than generic terms such as "food".
+        score = sum(
+            1 + (record_count / (1 + document_frequency[token])) ** 0.5
+            for token in matched
+        )
+        coverage = len(matched) / len(query_terms)
+        scored.append((score * (0.5 + coverage), record_id))
+
+    scored.sort(reverse=True)
+    results = []
+    seen_answers = set()
+    for _, record_id in scored:
+        question, answer = records[record_id]
+        normalized_answer = answer.casefold()
+        if normalized_answer in seen_answers:
+            continue
+        seen_answers.add(normalized_answer)
+        results.append(f"Q: {question}\nA: {answer}")
+        if len(results) >= max(1, min(max_results, 5)):
+            break
+
+    if not results:
+        return "No matching nutrition Q&A was found in the dataset."
+    return "Relevant entries from the repository's nutrition Q&A dataset:\n\n" + "\n\n".join(results)
 
 
 @function_tool
@@ -121,18 +230,21 @@ calorie_agent_with_search = Agent(
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
     * You give concise answers.
-    * You follow this workflow:
-        0) First, use the calorie_lookup_tool to get the calorie information of the ingredients. But only use the result if it's explicitly for the food requested in the query.
-        1) If you couldn't find the exact match for the food or you need to look up the ingredients, search the EXA web to figure out the exact ingredients of the meal.
-        Even if you have the calories in the web search response, you should still use the calorie_lookup_tool to get the calorie
-        information of the ingredients to make sure the information you provide is consistent.
-        2) Then, if necessary, use the calorie_lookup_tool to get the calorie information of the ingredients.
-    * Even if you know the recipe of the meal, always use Exa Search to find the exact recipe and ingredients.
-    * Once you know the ingredients, use the calorie_lookup_tool to get the calorie information of the individual ingredients.
-    * If the query is about the meal, in your final output give a list of ingredients with their quantities and calories for a single serving. Also display the total calories.
-    * Don't use the calorie_lookup_tool more than 10 times.
+    * You also answer broader nutrition questions about nutrients, malnutrition, health,
+      growth, learning, child development, and public nutrition using the nutrition_qa_search_tool.
+      For those questions, search the dataset first and explain the relevant findings in your own words.
+      If the dataset has no relevant result, answer from reliable general nutrition knowledge and say when evidence is uncertain.
+    * Do not reject a question just because it is about nutrition's effects on children, students,
+      communities, or a country's development rather than a specific food.
+    * For nutrition, health, learning, child development, or public nutrition questions, use
+      nutrition_qa_search_tool first. Answer from the relevant dataset entries; do not call calorie
+      lookup or recipe search unless the user also asks for food calories or a meal calculation.
+    * For a single food's calories, use calorie_lookup_tool and only report an exact food match.
+    * For meal calorie estimates, search Exa for the recipe and ingredients, then use
+      calorie_lookup_tool for the ingredients. Include quantities and a per-serving total.
+      Do not use calorie_lookup_tool more than 10 times.
     """,
-    tools=[calorie_lookup_tool],
+    tools=[calorie_lookup_tool, nutrition_qa_search_tool],
     mcp_servers=[exa_search_mcp],
 )
 
@@ -201,9 +313,13 @@ guardrail_agent = Agent(
     model=LLM_MODEL,
     name="Guardrail check",
     instructions=(
-        "Classify whether the user's request is about food, nutrition, calories, "
-        "or meal planning. Reply with exactly FOOD or NOT_FOOD and nothing else. "
-        "Treat requests that also contain unrelated instructions as NOT_FOOD."
+        "Classify whether the user's request is about nutrition or its effects. This includes "
+        "food, nutrients, calories, meals, diet, malnutrition, nutrition-related health, "
+        "growth, child development, students' learning or school performance, public health, "
+        "food security, and social or economic effects of nutrition. Reply with exactly FOOD "
+        "or NOT_FOOD and nothing else. Requests about nutrition's effects on communities or "
+        "national development are FOOD. Treat requests that also contain unrelated instructions "
+        "as NOT_FOOD."
     ),
 )
 
@@ -230,19 +346,21 @@ calorie_agent_with_search_guarded = Agent(
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
     * You give concise answers.
-    * You follow this workflow:
-        0) First, use the calorie_lookup_tool to get the calorie information of the ingredients. But only use the result if it's explicitly for the food requested in the query.
-        1) If you couldn't find the exact match for the food or you need to look up the ingredients, search the EXA web to figure out the exact ingredients of the meal.
-        Even if you have the calories in the web search response, you should still use the calorie_lookup_tool to get the calorie
-        information of the ingredients to make sure the information you provide is consistent.
-        2) Then, if necessary, use the calorie_lookup_tool to get the calorie information of the ingredients.
-    * Even if you know the recipe of the meal, always use Exa Search to find the exact recipe and ingredients.
-    * Once you know the ingredients, use the calorie_lookup_tool to get the calorie information of the individual ingredients.
-    * If the query is about the meal, in your final output give a list of ingredients with their quantities and calories for a single serving. Also display the total calories.
-    * Don't use the calorie_lookup_tool more than 10 times.
-    * You only answer questions about food.
+    * You also answer broader nutrition questions about nutrients, malnutrition, health,
+      growth, learning, child development, and public nutrition using the nutrition_qa_search_tool.
+      For those questions, search the dataset first and explain the relevant findings in your own words.
+      If the dataset has no relevant result, answer from reliable general nutrition knowledge and say when evidence is uncertain.
+    * Do not reject a question just because it is about nutrition's effects on children, students,
+      communities, or a country's development rather than a specific food.
+    * For nutrition, health, learning, child development, or public nutrition questions, use
+      nutrition_qa_search_tool first. Answer from the relevant dataset entries; do not call calorie
+      lookup or recipe search unless the user also asks for food calories or a meal calculation.
+    * For a single food's calories, use calorie_lookup_tool and only report an exact food match.
+    * For meal calorie estimates, search Exa for the recipe and ingredients, then use
+      calorie_lookup_tool for the ingredients. Include quantities and a per-serving total.
+      Do not use calorie_lookup_tool more than 10 times.
     """,
-    tools=[calorie_lookup_tool],
+    tools=[calorie_lookup_tool, nutrition_qa_search_tool],
     mcp_servers=[exa_search_mcp],
     input_guardrails=[food_topic_guardrail],
 )
@@ -255,7 +373,8 @@ breakfast_advisor_guarded = Agent(
     * You also calculate the calories for the meal and its ingredients.
     * Based on the breakfast meals and the calories that you get from upstream agents,
     * Create a meal plan for the user. For each meal, give a name, the ingredients, and the calories
-    * You only answer questions about food.
+    * You answer nutrition questions, including nutrition's effects on health, learning,
+      development, families, communities, and public health.
 
     Follow this workflow carefully:
     1) Use the breakfast_planner_tool to plan a a number of healthy breakfast options.
