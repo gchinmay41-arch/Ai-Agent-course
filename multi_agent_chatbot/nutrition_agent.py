@@ -1,7 +1,11 @@
+import logging
 import os
+from datetime import date
 from pathlib import Path
 
 import chromadb
+from dotenv import load_dotenv
+from openai import OpenAI
 from agents import (
     OpenAIChatCompletionsModel,
     set_tracing_disabled,
@@ -16,11 +20,60 @@ from agents import (
 from agents.mcp import MCPServerStreamableHttp
 from pydantic import BaseModel
 
+load_dotenv()
+logger = logging.getLogger(__name__)
+
 # OpenAI Agents SDK uses the OpenAI Responses API by default.
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 if not OPENAI_API_KEY:
     raise RuntimeError("OPENAI_API_KEY is required. Add it in the Render environment settings.")
+
+
+def select_openai_model() -> str:
+    configured_model = os.getenv("OPENAI_MODEL", "gpt-6-luna").strip()
+    candidates = dict.fromkeys(
+        [
+            configured_model,
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-6.2-sol",
+            "gpt-6-sol",
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.5",
+            "gpt-5.4-mini",
+        ]
+    )
+
+    try:
+        models = OpenAI(
+            api_key=OPENAI_API_KEY,
+            timeout=10,
+            max_retries=0,
+        ).models.list()
+        available_models = {
+            model.id
+            for model in models
+            if not model.shutdown_date or model.shutdown_date > date.today().isoformat()
+        }
+    except Exception:
+        logger.exception("Could not list models available to this OpenAI project")
+        return configured_model
+
+    for candidate in candidates:
+        if candidate in available_models:
+            logger.info("Using OpenAI model %s", candidate)
+            return candidate
+
+    logger.warning(
+        "No supported model from the fallback list was returned by OpenAI; "
+        "using configured model %s",
+        configured_model,
+    )
+    return configured_model
+
+
+OPENAI_MODEL = select_openai_model()
 
 # This is the same code as in the rag.ipynb notebook
 
