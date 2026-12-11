@@ -4,7 +4,7 @@ import os
 import chainlit as cl
 import dotenv
 from agents import InputGuardrailTripwireTriggered, Runner, SQLiteSession
-from nutrition_agent import exa_search_mcp, nutrition_agent
+from nutrition_agent import LLM_PROVIDER, exa_search_mcp, nutrition_agent
 from openai.types.responses import ResponseTextDeltaEvent
 
 dotenv.load_dotenv()
@@ -59,7 +59,12 @@ async def on_message(message: cl.Message):
         logger.exception("Chat request failed")
         status_code = getattr(exc, "status_code", None)
         error_code = getattr(exc, "code", None)
-        if status_code == 403:
+        if LLM_PROVIDER == "gemini" and status_code in (400, 401, 403, 404, 429):
+            content = (
+                "Gemini could not process this request. Check GEMINI_API_KEY, "
+                "GEMINI_MODEL, and this key's Google AI Studio quota in Render."
+            )
+        elif status_code == 403:
             content = (
                 "The configured AI model is not enabled for this API key's project. "
                 "In Render, set OPENAI_MODEL to a model enabled for the project "

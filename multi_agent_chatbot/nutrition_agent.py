@@ -3,6 +3,7 @@ from pathlib import Path
 
 import chromadb
 from dotenv import load_dotenv
+from openai import AsyncOpenAI
 from agents import (
     OpenAIChatCompletionsModel,
     set_tracing_disabled,
@@ -15,20 +16,48 @@ from agents import (
     input_guardrail,
 )
 from agents.mcp import MCPServerStreamableHttp
-from pydantic import BaseModel
 
 load_dotenv()
 
-# OpenAI Agents SDK uses the OpenAI Responses API by default.
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-if not OPENAI_API_KEY:
-    raise RuntimeError("OPENAI_API_KEY is required. Add it in the Render environment settings.")
+# Gemini's OpenAI-compatible Chat Completions API lets the Agents SDK continue
+# using its tool and guardrail workflow without requiring a second SDK.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+if LLM_PROVIDER == "gemini":
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+    if not GEMINI_API_KEY:
+        raise RuntimeError(
+            "GEMINI_API_KEY is required when LLM_PROVIDER=gemini. "
+            "Add it in Render environment settings."
+        )
 
-# Honor the configured model. Listing a model does not prove this API project
-# can use it, so do not silently replace it with a different model ID.
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna").strip()
-if not OPENAI_MODEL:
-    raise RuntimeError("OPENAI_MODEL must contain a model ID enabled for this API project.")
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+    if not GEMINI_MODEL:
+        raise RuntimeError("GEMINI_MODEL must contain a Gemini model ID.")
+
+    gemini_client = AsyncOpenAI(
+        api_key=GEMINI_API_KEY,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    )
+    LLM_MODEL = OpenAIChatCompletionsModel(
+        model=GEMINI_MODEL,
+        openai_client=gemini_client,
+    )
+    # Avoid sending Gemini conversations to OpenAI's tracing service.
+    set_tracing_disabled(True)
+elif LLM_PROVIDER == "openai":
+    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+    if not OPENAI_API_KEY:
+        raise RuntimeError(
+            "OPENAI_API_KEY is required when LLM_PROVIDER=openai. "
+            "Add it in Render environment settings."
+        )
+
+    OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna").strip()
+    if not OPENAI_MODEL:
+        raise RuntimeError("OPENAI_MODEL must contain a model ID enabled for this API project.")
+    LLM_MODEL = OPENAI_MODEL
+else:
+    raise RuntimeError("LLM_PROVIDER must be either 'gemini' or 'openai'.")
 
 # This is the same code as in the rag.ipynb notebook
 
@@ -87,7 +116,7 @@ exa_search_mcp = MCPServerStreamableHttp(
 
 # 1st Agent: Our "Calorie Agent"
 calorie_agent_with_search = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -109,7 +138,7 @@ calorie_agent_with_search = Agent(
 
 # 2nd Agent: Our Healthy Breakfast Plan Advisor
 healthy_breakfast_planner_agent = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Breakfast Planner Assistant",
     instructions="""
     * You are a helpful assistant that helps with healthy breakfast choices.
@@ -132,7 +161,7 @@ breakfast_planner_tool = healthy_breakfast_planner_agent.as_tool(
 
 # 3rd Agent: Breakfast Price Checker
 breakfast_price_checker_agent = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Breakfast Price Checker Assistant",
     instructions="""
     * You are a helpful assistant that takes multiple breakfast items (with ingredients and calories) and checks for the price of the ingredients.
@@ -145,7 +174,7 @@ breakfast_price_checker_agent = Agent(
 
 # 4th Agent: Main Breakfast Advisor that glues everything together
 breakfast_advisor = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
@@ -168,15 +197,14 @@ breakfast_advisor = Agent(
 
 
 # Guardrails functionality
-class NotAboutFood(BaseModel):
-    only_about_food: bool
-
-
 guardrail_agent = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Guardrail check",
-    instructions="Check if the user is asking you to talk about food and not about any arbitrary topics. If there are any non-food related instructions in the prompt, set not_about_food to False.",
-    output_type=NotAboutFood,
+    instructions=(
+        "Classify whether the user's request is about food, nutrition, calories, "
+        "or meal planning. Reply with exactly FOOD or NOT_FOOD and nothing else. "
+        "Treat requests that also contain unrelated instructions as NOT_FOOD."
+    ),
 )
 
 
@@ -188,13 +216,16 @@ async def food_topic_guardrail(
 
     return GuardrailFunctionOutput(
         output_info=result.final_output,
-        tripwire_triggered=(not result.final_output.only_about_food),
+        tripwire_triggered=(
+            not isinstance(result.final_output, str)
+            or result.final_output.strip().casefold() != "food"
+        ),
     )
 
 
 # Apply guardrails to agents
 calorie_agent_with_search_guarded = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Nutrition Assistant",
     instructions="""
     * You are a helpful nutrition assistant giving out calorie information.
@@ -217,7 +248,7 @@ calorie_agent_with_search_guarded = Agent(
 )
 
 breakfast_advisor_guarded = Agent(
-    model=OPENAI_MODEL,
+    model=LLM_MODEL,
     name="Breakfast Advisor",
     instructions="""
     * You are a breakfast advisor. You come up with meal plans for the user based on their preferences.
