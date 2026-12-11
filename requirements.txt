@@ -89,7 +89,7 @@ nest-asyncio==1.6.0
 numpy==2.3.3
 oauthlib==3.3.1
 onnxruntime==1.22.1
-openai==1.107.3
+openai==2.9.0
 openai-agents==0.6.5
 opentelemetry-api==1.37.0
 opentelemetry-exporter-otlp==1.37.0
