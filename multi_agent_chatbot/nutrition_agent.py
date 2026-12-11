@@ -21,7 +21,7 @@ from pydantic import BaseModel
 # keep its existing function tools, MCP tools, and guardrails.
 set_tracing_disabled(True)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
 gemini_model = None
 if GEMINI_API_KEY:
     gemini_client = AsyncOpenAI(
