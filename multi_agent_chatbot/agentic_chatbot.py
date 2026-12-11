@@ -57,11 +57,19 @@ async def on_message(message: cl.Message):
         ).send()
     except Exception as exc:
         logger.exception("Chat request failed")
-        if getattr(exc, "status_code", None) == 403:
+        status_code = getattr(exc, "status_code", None)
+        error_code = getattr(exc, "code", None)
+        if status_code == 403:
             content = (
                 "The configured AI model is not enabled for this API key's project. "
-                "In Render, set OPENAI_MODEL to a model available to the project "
-                "that owns OPENAI_API_KEY, then redeploy."
+                "In Render, set OPENAI_MODEL to a model enabled for the project "
+                "that owns OPENAI_API_KEY."
+            )
+        elif status_code == 404 or error_code == "model_not_found":
+            content = (
+                "The configured AI model is unavailable or retired. In Render, "
+                "set OPENAI_MODEL to an active model enabled for the project "
+                "that owns OPENAI_API_KEY."
             )
         else:
             content = (
