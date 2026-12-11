@@ -26,7 +26,7 @@ if not OPENAI_API_KEY:
 
 # Honor the configured model. Listing a model does not prove this API project
 # can use it, so do not silently replace it with a different model ID.
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5-nano").strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna").strip()
 if not OPENAI_MODEL:
     raise RuntimeError("OPENAI_MODEL must contain a model ID enabled for this API project.")
 
